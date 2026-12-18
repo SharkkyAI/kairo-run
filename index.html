@@ -48,6 +48,18 @@ canvas{display:block;width:100%;height:100%}
 .keys{display:grid;grid-template-columns:auto auto;gap:3px 12px;font-size:13px;color:var(--muted);text-align:left}
 .keys b{color:var(--text);font-weight:600}
 .help{color:var(--muted);font-size:12.5px;margin:6px 2px 0;text-align:center}
+.nick{width:min(240px,80%);padding:9px 12px;border-radius:10px;border:1px solid var(--line);background:#0e0e1a;color:var(--text);font:inherit;text-align:center}
+.nick:focus{outline:2px solid var(--purple);outline-offset:1px}
+.lb{margin-top:12px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.lb h2{margin:0 0 8px;font-size:15px;letter-spacing:.4px}
+.lb ol{margin:0;padding:0;list-style:none;font-variant-numeric:tabular-nums}
+.lb li{display:flex;gap:10px;align-items:center;padding:5px 6px;border-radius:7px}
+.lb li:nth-child(odd){background:rgba(255,255,255,.03)}
+.lb li.me{outline:1px solid var(--green)}
+.lb .rk{width:22px;color:var(--muted);text-align:right}
+.lb .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lb .sc{color:var(--green);font-weight:700}
+.lb p{margin:4px 0 0;color:var(--muted);font-size:13px}
 </style>
   <div class="stage" id="stage">
     <canvas id="c" width="480" height="720"></canvas>
@@ -61,10 +73,12 @@ canvas{display:block;width:100%;height:100%}
         <b>↓</b><span>šmyk (popod sviečku RUGPULL)</span>
         <b>Uhorkáč, Paťo, Fiki Sulik</b><span>uhni do inej dráhy</span>
       </div>
+      <input class="nick" id="nick" maxlength="16" placeholder="Tvoje meno do rebríčka" autocomplete="off" aria-label="Tvoje meno do rebríčka">
       <button class="play" id="playBtn">Hrať</button>
     </div>
   </div>
   <p class="help">Šípky alebo WASD · na mobile ťahaj prstom do strán, hore a dole · P = pauza</p>
+  <div class="lb"><h2>🏆 Rebríček – TOP 10</h2><ol id="lb"></ol><p id="lbState">Načítavam…</p></div>
 </div>
 
 <script>
@@ -137,6 +151,7 @@ function gameOver(){
   $('ovScore').hidden=false;$('ovScore').textContent='Skóre '+sc+' · '+S.coinsN+' SOL · '+Math.floor(S.dist)+' m';
   $('ovText').textContent='Kairo to nevzdáva. Skús to znova.';
   $('playBtn').textContent='Hrať znova';overlay.hidden=false;
+  submitScore(sc,S.coinsN);
 }
 
 // ovládanie
@@ -379,11 +394,50 @@ function loop(ts){
   if(running&&!paused)update(dt);
   draw();requestAnimationFrame(loop);
 }
-function start(){newGame();running=true;paused=false;overlay.hidden=true}
+function start(){
+  nick=$('nick').value.trim().slice(0,16);
+  try{localStorage.setItem('kairo_name',nick)}catch(e){}
+  $('nick').blur();newGame();running=true;paused=false;overlay.hidden=true;
+}
+
+// ---------- spoločný rebríček (Supabase) ----------
+const SB='https://xksiwyiwpafwqzphdwrh.supabase.co/rest/v1/scores',SBKEY='sb_publishable_cog1xd-klnNKPLBNvzj1KA_t2s_EvY-';
+let nick='',sent=0;
+try{nick=localStorage.getItem('kairo_name')||'';sent=+localStorage.getItem('kairo_sent')||0}catch(e){}
+$('nick').value=nick;
+async function loadLB(){
+  const st=$('lbState'),ol=$('lb');
+  try{
+    const r=await fetch(SB+'?select=name,score&order=score.desc&limit=300',{headers:{apikey:SBKEY}});
+    if(!r.ok)throw new Error(r.status);
+    const rows=await r.json(),seen=new Set(),top=[];
+    for(const x of rows){const k=String(x.name).trim().toLowerCase();if(seen.has(k))continue;seen.add(k);top.push(x);if(top.length===10)break}
+    ol.textContent='';
+    top.forEach((x,i)=>{
+      const li=document.createElement('li');
+      if(nick&&String(x.name).trim().toLowerCase()===nick.toLowerCase())li.className='me';
+      for(const [c,t] of [['rk',(i+1)+'.'],['nm',x.name],['sc',x.score]]){const sp=document.createElement('span');sp.className=c;sp.textContent=t;li.appendChild(sp)}
+      ol.appendChild(li);
+    });
+    st.textContent=top.length?'':'Zatiaľ žiadne skóre. Buď prvý!';
+  }catch(e){st.textContent='Rebríček sa nepodarilo načítať.'}
+}
+async function submitScore(sc,coins){
+  if(!nick){$('lbState').textContent='Zadaj meno pred hrou, aby sa tvoje skóre zapísalo.';return}
+  if(sc<=0||sc<=sent){loadLB();return}
+  try{
+    const r=await fetch(SB,{method:'POST',headers:{apikey:SBKEY,'Content-Type':'application/json',Prefer:'return=minimal'},body:JSON.stringify({name:nick,score:sc,coins:coins})});
+    if(!r.ok)throw new Error(r.status);
+    sent=sc;try{localStorage.setItem('kairo_sent',sent)}catch(e){}
+  }catch(e){$('lbState').textContent='Skóre sa nepodarilo odoslať.'}
+  loadLB();
+}
+loadLB();
 $('playBtn').addEventListener('click',start);
 
 const KEYMAP={ArrowLeft:'left',a:'left',ArrowRight:'right',d:'right',ArrowUp:'up',w:'up',' ':'up',ArrowDown:'down',s:'down'};
 addEventListener('keydown',e=>{
+  if(e.target&&e.target.tagName==='INPUT'){if(e.key==='Enter')start();return}
   const k=e.key.length===1?e.key.toLowerCase():e.key;
   if(k.startsWith('Arrow')||k===' ')e.preventDefault();
   if(!running){if(k==='Enter'||k===' ')start();return}
