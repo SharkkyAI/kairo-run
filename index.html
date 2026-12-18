@@ -54,6 +54,14 @@ canvas{display:block;width:100%;height:100%}
 .help{color:var(--muted);font-size:12.5px;margin:6px 2px 0;text-align:center}
 .nick{width:min(240px,80%);padding:9px 12px;border-radius:10px;border:1px solid var(--line);background:#0e0e1a;color:var(--text);font:inherit;text-align:center}
 .nick:focus{outline:2px solid var(--purple);outline-offset:1px}
+.auth{display:flex;flex-direction:column;align-items:center;gap:6px;width:100%}
+.auth[hidden]{display:none}
+.auth .hint{color:var(--muted);font-size:12px}
+.overlay .who{color:var(--text);font-weight:600}
+.overlay .who b{color:var(--green)}
+.overlay .err{color:#ff8a96;font-size:13.5px}
+.overlay .err:empty,.overlay .who[hidden]{display:none}
+.play:disabled{opacity:.6;cursor:wait}
 .lb{margin-top:6px;width:min(320px,100%);background:rgba(20,20,36,.9);border:1px solid var(--line);border-radius:12px;padding:9px 11px;text-align:left;font-size:13.5px;flex-shrink:0}
 .lb h2{margin:0 0 5px;font-size:14px;letter-spacing:.4px;text-align:center}
 .lb ol{margin:0;padding:0;list-style:none;font-variant-numeric:tabular-nums}
@@ -78,7 +86,13 @@ canvas{display:block;width:100%;height:100%}
         <b>↓</b><span>šmyk (popod sviečku RUGPULL)</span>
         <b>Uhorkáč, Paťo, Fiki Sulik</b><span>uhni do inej dráhy</span>
       </div>
-      <input class="nick" id="nick" maxlength="16" placeholder="Napíš svoje meno" autocomplete="off" aria-label="Tvoje meno do rebríčka">
+      <div class="auth" id="auth">
+        <input class="nick" id="nick" maxlength="16" placeholder="Meno (ostane ti navždy)" autocomplete="off" aria-label="Meno hráča">
+        <input class="nick" id="pin" type="password" inputmode="numeric" maxlength="8" placeholder="PIN (4 až 8 číslic)" autocomplete="off" aria-label="PIN">
+        <span class="hint">Nové meno sa zaregistruje, existujúce prihlási PIN-om.</span>
+      </div>
+      <p class="who" id="who" hidden></p>
+      <p class="err" id="authMsg" role="alert"></p>
       <button class="play" id="playBtn">Hrať</button>
       <div class="lb"><h2>🏆 Rebríček – TOP 10</h2><ol id="lb"></ol><p id="lbState">Načítavam…</p></div>
     </div>
@@ -239,7 +253,7 @@ function update(dt){
   if(S.inv>0)S.inv-=dt;if(S.shake>0)S.shake-=dt;
   if(S.banner>0)S.banner-=dt;if(S.flash>0)S.flash-=dt;
   const zn=Math.floor(S.dist/ZONE);
-  if(zn!==S.zone){S.zone=zn;S.banner=2.4;S.flash=.35;SFX.zone()}
+  if(zn!==S.zone){S.zone=zn;S.banner=2.6;SFX.zone()}
 
   S.next-=mv;
   if(S.next<=0){spawnRow();S.next=rnd(17,23)+S.speed*.18}
@@ -467,13 +481,13 @@ function draw(){
   if(!done)drawKairo();
   for(const q of S.parts){ctx.globalAlpha=Math.max(q.life*2,0);ctx.fillStyle=q.col;ctx.fillRect(q.x-2.5,q.y-2.5,5,5)}
   ctx.globalAlpha=1;ctx.restore();
-  if(S.flash>0){ctx.fillStyle='rgba(255,255,255,'+(S.flash*1.4).toFixed(2)+')';ctx.fillRect(0,0,W,H)}
   if(S.banner>0){
-    const T=THEMES[S.zone%THEMES.length];ctx.globalAlpha=Math.min(1,S.banner);
-    ctx.textAlign='center';ctx.textBaseline='middle';
-    ctx.fillStyle='#f4f1ff';ctx.font='bold 15px system-ui,sans-serif';ctx.fillText('ZÓNA '+(S.zone+1),W/2,292);
-    ctx.fillStyle=T.a;ctx.shadowColor=T.a;ctx.shadowBlur=18;ctx.font='900 38px system-ui,sans-serif';ctx.fillText(T.name,W/2,326,440);
-    ctx.shadowBlur=0;ctx.globalAlpha=1;
+    const T=THEMES[S.zone%THEMES.length],txt='ZÓNA '+(S.zone+1)+' · '+T.name;
+    ctx.globalAlpha=Math.min(1,S.banner);ctx.font='bold 13px system-ui,sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';
+    const tw=ctx.measureText(txt).width+22;
+    ctx.fillStyle='rgba(8,8,16,.8)';ctx.beginPath();ctx.roundRect(W/2-tw/2,185,tw,24,12);ctx.fill();
+    ctx.strokeStyle=T.a;ctx.lineWidth=1.5;ctx.stroke();
+    ctx.fillStyle=T.a;ctx.fillText(txt,W/2,197.5);ctx.globalAlpha=1;
   }
   if(paused){
     ctx.fillStyle='rgba(8,8,16,.6)';ctx.fillRect(0,0,W,H);
@@ -486,45 +500,68 @@ function loop(ts){
   if(running&&!paused)update(dt);
   draw();requestAnimationFrame(loop);
 }
-function start(){
-  nick=$('nick').value.trim().slice(0,16);
-  try{localStorage.setItem('kairo_name',nick)}catch(e){}
-  audioInit();$('nick').blur();newGame();running=true;paused=false;overlay.hidden=true;
+// ---------- účty a spoločný rebríček (Supabase RPC) ----------
+const API='https://xksiwyiwpafwqzphdwrh.supabase.co/rest/v1/rpc/',SBKEY='sb_publishable_cog1xd-klnNKPLBNvzj1KA_t2s_EvY-';
+let me=null,busy=false;
+try{me=JSON.parse(localStorage.getItem('kairo_player')||'null')}catch(e){}
+if(!me||!me.token||!me.name)me=null;
+function rpc(fn,body){
+  return fetch(API+fn,{method:'POST',headers:{apikey:SBKEY,'Content-Type':'application/json'},body:JSON.stringify(body||{})})
+    .then(r=>{if(!r.ok)throw new Error(r.status);return r.json()});
 }
-
-// ---------- spoločný rebríček (Supabase) ----------
-const SB='https://xksiwyiwpafwqzphdwrh.supabase.co/rest/v1/scores',SBKEY='sb_publishable_cog1xd-klnNKPLBNvzj1KA_t2s_EvY-';
-let nick='',sent=0;
-try{nick=localStorage.getItem('kairo_name')||'';sent=+localStorage.getItem('kairo_sent')||0}catch(e){}
-$('nick').value=nick;
+function authMsg(t){$('authMsg').textContent=t||''}
+function showWho(){
+  $('auth').hidden=!!me;const w=$('who');w.hidden=!me;w.textContent='';
+  if(me){w.append('Hráš ako ');const b=document.createElement('b');b.textContent=me.name;w.append(b)}
+}
+function setBest(v){if(v>best){best=v;try{localStorage.setItem('kairo_best',best)}catch(e){}$('best').textContent=best}}
+async function start(){
+  if(busy)return;
+  audioInit();authMsg('');
+  if(!me){
+    const n=$('nick').value.trim(),p=$('pin').value.trim();
+    if(n.length<3){authMsg('Zadaj meno (3 až 16 znakov).');return}
+    if(!/^\d{4,8}$/.test(p)){authMsg('Zadaj PIN (4 až 8 číslic).');return}
+    busy=true;$('playBtn').disabled=true;
+    try{
+      const r=await rpc('enter_game',{p_name:n,p_pin:p});
+      if(r.error){authMsg(r.error);return}
+      me={name:r.name,token:r.token};try{localStorage.setItem('kairo_player',JSON.stringify(me))}catch(e){}
+      $('pin').value='';setBest(r.best||0);showWho();
+    }catch(e){
+      authMsg('Server je nedostupný. Hráš ako hosť, skóre sa nezapíše.');
+    }finally{busy=false;$('playBtn').disabled=false}
+  }
+  document.activeElement&&document.activeElement.blur&&document.activeElement.blur();
+  newGame();running=true;paused=false;overlay.hidden=true;
+}
 async function loadLB(){
   const st=$('lbState'),ol=$('lb');
   try{
-    const r=await fetch(SB+'?select=name,score&order=score.desc&limit=300',{headers:{apikey:SBKEY}});
-    if(!r.ok)throw new Error(r.status);
-    const rows=await r.json(),seen=new Set(),top=[];
-    for(const x of rows){const k=String(x.name).trim().toLowerCase();if(seen.has(k))continue;seen.add(k);top.push(x);if(top.length===10)break}
+    const rows=await rpc('top_scores');
     ol.textContent='';
-    top.forEach((x,i)=>{
+    rows.forEach((x,i)=>{
       const li=document.createElement('li');
-      if(nick&&String(x.name).trim().toLowerCase()===nick.toLowerCase())li.className='me';
-      for(const [c,t] of [['rk',(i+1)+'.'],['nm',x.name],['sc',x.score]]){const sp=document.createElement('span');sp.className=c;sp.textContent=t;li.appendChild(sp)}
+      if(me&&x.name===me.name)li.className='me';
+      for(const [c,t] of [['rk',(i+1)+'.'],['nm',x.name],['sc',x.best]]){const sp=document.createElement('span');sp.className=c;sp.textContent=t;li.appendChild(sp)}
       ol.appendChild(li);
     });
-    st.textContent=top.length?'':'Zatiaľ žiadne skóre. Buď prvý!';
+    st.textContent=rows.length?'':'Zatiaľ žiadne skóre. Buď prvý!';
   }catch(e){st.textContent='Rebríček sa nepodarilo načítať.'}
 }
 async function submitScore(sc,coins){
-  if(!nick){$('lbState').textContent='Zadaj meno pred hrou, aby sa tvoje skóre zapísalo.';return}
-  if(sc<=0||sc<=sent){loadLB();return}
+  if(!me){$('lbState').textContent='Hráš ako hosť, skóre sa nezapísalo.';return}
   try{
-    const r=await fetch(SB,{method:'POST',headers:{apikey:SBKEY,'Content-Type':'application/json',Prefer:'return=minimal'},body:JSON.stringify({name:nick,score:sc,coins:coins})});
-    if(!r.ok)throw new Error(r.status);
-    sent=sc;try{localStorage.setItem('kairo_sent',sent)}catch(e){}
-  }catch(e){$('lbState').textContent='Skóre sa nepodarilo odoslať.'}
+    const r=await rpc('submit_score',{p_token:me.token,p_score:sc,p_coins:coins});
+    if(r.error){
+      if(r.error==='Neznámy hráč.'){me=null;try{localStorage.removeItem('kairo_player')}catch(e){}showWho();authMsg('Prihlás sa znova menom a PIN-om.')}
+      $('lbState').textContent='Skóre sa nepodarilo zapísať.';return;
+    }
+    setBest(r.best||0);
+  }catch(e){$('lbState').textContent='Skóre sa nepodarilo odoslať.';return}
   loadLB();
 }
-loadLB();
+showWho();loadLB();
 $('playBtn').addEventListener('click',start);
 $('muteBtn').addEventListener('click',()=>{audioInit();setMute(!muted)});setMute(muted);
 
