@@ -23,6 +23,7 @@ button{font:inherit;cursor:pointer}
 .stat{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:3px 8px;font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .stat b{color:var(--green)}
 .stat .hearts{color:var(--red);letter-spacing:2px}
+.mute{color:var(--text);cursor:pointer;line-height:1.4}
 </style>
 <div class="wrap">
   <div class="hud">
@@ -32,6 +33,7 @@ button{font:inherit;cursor:pointer}
       <div class="stat">Skóre <b id="score">0</b></div>
       <div class="stat">Rekord <b id="best">0</b></div>
       <div class="stat"><span class="hearts" id="lives">♥♥♥</span></div>
+      <button class="stat mute" id="muteBtn" type="button" aria-label="Zvuk" aria-pressed="false">🔊</button>
     </div>
   </div>
 
@@ -81,7 +83,7 @@ canvas{display:block;width:100%;height:100%}
       <div class="lb"><h2>🏆 Rebríček – TOP 10</h2><ol id="lb"></ol><p id="lbState">Načítavam…</p></div>
     </div>
   </div>
-  <p class="help">Šípky alebo WASD · na mobile ťahaj prstom do strán, hore a dole · P = pauza</p>
+  <p class="help">Šípky alebo WASD · na mobile ťahaj prstom do strán, hore a dole · P = pauza · M = zvuk</p>
 </div>
 
 <script>
@@ -101,6 +103,67 @@ if(hot&&hot.data&&hot.data.best>best)best=hot.data.best;
 if(hot&&hot.snapshot)hot.snapshot(()=>({best}));
 
 let S=null,running=false,paused=false,last=0;
+
+// ---------- zvuk: vlastný trap beat + efekty (WebAudio) ----------
+let AC=null,master=null,musicG=null,noiseBuf=null,muted=false,step=0,nextT=0;
+try{muted=localStorage.getItem('kairo_mute')==='1'}catch(e){}
+function audioInit(){
+  if(AC){if(AC.state==='suspended')AC.resume();return}
+  const C=window.AudioContext||window.webkitAudioContext;if(!C)return;
+  try{
+    AC=new C();master=AC.createGain();master.gain.value=muted?0:.9;master.connect(AC.destination);
+    musicG=AC.createGain();musicG.gain.value=.55;musicG.connect(master);
+    noiseBuf=AC.createBuffer(1,AC.sampleRate,AC.sampleRate);const d=noiseBuf.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;
+    nextT=AC.currentTime+.1;step=0;setInterval(sched,40);
+  }catch(e){AC=null}
+}
+function tone(out,type,f0,f1,t,dur,vol){
+  const o=AC.createOscillator(),g=AC.createGain();o.type=type;o.frequency.setValueAtTime(f0,t);
+  if(f1!==f0)o.frequency.exponentialRampToValueAtTime(Math.max(f1,1),t+dur);
+  g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(.001,t+dur);
+  o.connect(g);g.connect(out);o.start(t);o.stop(t+dur+.02);
+}
+function noise(out,t,dur,vol,type,freq){
+  const n=AC.createBufferSource(),f=AC.createBiquadFilter(),g=AC.createGain();n.buffer=noiseBuf;f.type=type;f.frequency.value=freq;
+  g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(.001,t+dur);
+  n.connect(f);f.connect(g);g.connect(out);n.start(t);n.stop(t+dur+.02);
+}
+// 4 takty, 140 BPM, f mol: Fm – Fm – Db – Eb
+const STEP=60/140/4,ROOTS=[43.65,43.65,34.65,38.89];
+const KICK=[0,6,10,16,19,22,26],SNARE=[8,24];
+const ARP=[[349.2,415.3,523.3,622.3],[349.2,415.3,523.3,698.5],[277.2,349.2,415.3,554.4],[311.1,392,466.2,622.3]];
+const MEL=[0,3,6,9,12,14,16,19,22,25,28,30];
+function sched(){
+  if(!AC)return;
+  if(!running||paused||AC.state!=='running'){nextT=AC.currentTime+.08;return}
+  while(nextT<AC.currentTime+.14){
+    const bar=Math.floor(step/16)%4,s16=step%16,s32=step%32,t=nextT;
+    if(KICK.includes(s32)){
+      tone(musicG,'sine',150,42,t,.22,.9);
+      tone(musicG,'sine',ROOTS[bar]*2,ROOTS[bar]*1.96,t,.42,.55); // 808
+    }
+    if(SNARE.includes(s32)){noise(musicG,t,.16,.5,'bandpass',1800);tone(musicG,'triangle',190,120,t,.1,.3)}
+    const roll=(s32>=28)||(s32===14||s32===15);
+    if(roll||s16%2===0)noise(musicG,t,.035,roll?.13:.2,'highpass',7500);
+    if(s32===20)noise(musicG,t,.18,.12,'highpass',6000); // otvorená hi-hat
+    const mi=MEL.indexOf(s32);
+    if(mi>=0){const f=ARP[bar][(mi+bar)%4];tone(musicG,'triangle',f,f,t,.26,.13);tone(musicG,'sine',f*2,f*2,t,.18,.05)}
+    nextT+=STEP;step++;
+  }
+}
+const SFX={
+  coin(){if(!AC)return;const t=AC.currentTime;tone(master,'square',988,988,t,.07,.09);tone(master,'square',1319,1319,t+.06,.12,.09)},
+  jump(){if(!AC)return;tone(master,'sine',280,620,AC.currentTime,.16,.22)},
+  slide(){if(!AC)return;noise(master,AC.currentTime,.22,.22,'bandpass',900)},
+  hit(){if(!AC)return;const t=AC.currentTime;tone(master,'sawtooth',220,50,t,.3,.3);noise(master,t,.25,.35,'lowpass',1200);try{navigator.vibrate&&navigator.vibrate(90)}catch(e){}},
+  over(){if(!AC)return;const t=AC.currentTime;[392,330,262,196].forEach((f,i)=>tone(master,'triangle',f,f,t+i*.16,.3,.22))},
+  zone(){if(!AC)return;const t=AC.currentTime;[523,659,784,1047].forEach((f,i)=>tone(master,'triangle',f,f,t+i*.07,.2,.16))}
+};
+function setMute(m){
+  muted=m;try{localStorage.setItem('kairo_mute',m?'1':'0')}catch(e){}
+  if(master)master.gain.value=m?0:.9;
+  const b=document.getElementById('muteBtn');if(b){b.textContent=m?'🔇':'🔊';b.setAttribute('aria-pressed',m?'true':'false')}
+}
 const rnd=(a,b)=>a+Math.random()*(b-a);
 
 // perspektíva: x,y vo svetových jednotkách, z = vzdialenosť pred hráčom
@@ -108,7 +171,7 @@ function P(x,y,z){const s=1/Math.max(1+z*K,.05);return{x:W/2+x*U*s,y:HOR+(GY-HOR
 
 function newGame(){
   S={p:{lane:0,x:0,y:0,vy:0,slide:0},obs:[],coins:[],parts:[],
-     dist:0,coinsN:0,lives:3,inv:0,shake:0,speed:22,next:10,t:0};
+     dist:0,coinsN:0,lives:3,inv:0,shake:0,speed:22,next:10,t:0,zone:0,banner:0,flash:0};
   hud();
 }
 function score(){return Math.floor(S.dist)+S.coinsN*10}
@@ -143,11 +206,11 @@ function spawnRow(){
 function burst(x,y,col,n){for(let i=0;i<n;i++){const a=rnd(0,6.28),s=rnd(60,220);S.parts.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s-60,life:rnd(.3,.7),col})}}
 
 function hit(){
-  S.lives--;S.inv=1.5;S.shake=.3;burst(W/2+S.p.x*LW*U,GY-60,'#ff4d5e',24);hud();
+  S.lives--;S.inv=1.5;S.shake=.3;SFX.hit();burst(W/2+S.p.x*LW*U,GY-60,'#ff4d5e',24);hud();
   if(S.lives<=0)gameOver();
 }
 function gameOver(){
-  running=false;const sc=score(),rec=sc>best;
+  running=false;SFX.over();const sc=score(),rec=sc>best;
   if(rec){best=sc;try{localStorage.setItem('kairo_best',best)}catch(e){}}
   hud();
   $('ovTitle').textContent=rec?'Nový rekord!':'Rekt!';
@@ -162,8 +225,8 @@ function act(a){
   if(!running||paused)return;const p=S.p;
   if(a==='left'&&p.lane>-1)p.lane--;
   else if(a==='right'&&p.lane<1)p.lane++;
-  else if(a==='up'&&p.y===0){p.vy=7.6;p.slide=0}
-  else if(a==='down'){if(p.y>0)p.vy=-14;p.slide=.65}
+  else if(a==='up'&&p.y===0){p.vy=7.6;p.slide=0;SFX.jump()}
+  else if(a==='down'){if(p.y>0)p.vy=-14;p.slide=.65;SFX.slide()}
 }
 
 function update(dt){
@@ -174,6 +237,9 @@ function update(dt){
   if(p.y>0||p.vy>0){p.vy-=22*dt;p.y+=p.vy*dt;if(p.y<=0){p.y=0;p.vy=0}}
   if(p.slide>0&&p.y===0)p.slide-=dt;
   if(S.inv>0)S.inv-=dt;if(S.shake>0)S.shake-=dt;
+  if(S.banner>0)S.banner-=dt;if(S.flash>0)S.flash-=dt;
+  const zn=Math.floor(S.dist/ZONE);
+  if(zn!==S.zone){S.zone=zn;S.banner=2.4;S.flash=.35;SFX.zone()}
 
   S.next-=mv;
   if(S.next<=0){spawnRow();S.next=rnd(17,23)+S.speed*.18}
@@ -191,7 +257,7 @@ function update(dt){
     const c=S.coins[i];c.z-=mv;
     if(c.z<-7){S.coins.splice(i,1);continue}
     if(Math.abs(c.z)<1&&Math.abs(c.lane-p.x)<.55&&Math.abs(c.y-(p.y+.7))<1.05){
-      S.coins.splice(i,1);S.coinsN++;burst(W/2+p.x*LW*U,GY-c.y*U-20,'#14f195',8);
+      S.coins.splice(i,1);S.coinsN++;SFX.coin();burst(W/2+p.x*LW*U,GY-c.y*U-20,'#14f195',8);
     }
   }
   for(let i=S.parts.length-1;i>=0;i--){const q=S.parts[i];q.x+=q.vx*dt;q.y+=q.vy*dt;q.vy+=400*dt;q.life-=dt;if(q.life<=0)S.parts.splice(i,1)}
@@ -204,42 +270,57 @@ function quad(a,b,c,d,col){ctx.fillStyle=col;ctx.beginPath();ctx.moveTo(a.x,a.y)
 function board(x,y0,z,w,h,col){const a=P(x-w/2,y0+h,z),b=P(x+w/2,y0,z);ctx.fillStyle=col;ctx.fillRect(a.x,a.y,b.x-a.x,b.y-a.y);return{x:a.x,y:a.y,w:b.x-a.x,h:b.y-a.y,s:a.s}}
 function label(txt,x,y,z,size,col){const q=P(x,y,z);if(q.s<.3)return;ctx.fillStyle=col;ctx.font='bold '+(size*q.s)+'px system-ui,sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(txt,q.x,q.y)}
 
+const THEMES=[
+ {name:'NEON CITY',sky:['#090912','#2a1454'],ground:'#0d0d18',road:'#171728',stripe:'153,69,255',edge:'#9945ff',a:'#14f195',b:'#9945ff',board:'#120a26'},
+ {name:'SUNSET PUMP',sky:['#12060f','#8a2b3c'],ground:'#160b10',road:'#24151c',stripe:'255,120,60',edge:'#ff7a3c',a:'#ffcf4d',b:'#ff4d8d',board:'#210a14'},
+ {name:'ICE MARKET',sky:['#050d18','#0f4a7a'],ground:'#08121c',road:'#11202e',stripe:'90,209,255',edge:'#5ad1ff',a:'#e8fbff',b:'#5ad1ff',board:'#06182a'},
+ {name:'TOXIC TRENCHES',sky:['#070f07','#1f5a1c'],ground:'#0a140a',road:'#152015',stripe:'160,255,60',edge:'#a0ff3c',a:'#f2ff4d',b:'#3cff8a',board:'#0a1c0a'},
+ {name:'GOLDEN RUN',sky:['#0f0b04','#6a4a10'],ground:'#141006',road:'#221b0c',stripe:'255,200,60',edge:'#ffc83c',a:'#fff2b0',b:'#ff9a2e',board:'#1c1404'}];
+const ADS=[
+ ['JOINI ŠKOLU SKYRO','A STAŇ SA PSKAROM UŽ TERAZ!!!'],
+ ['FIKI GYM','PRVÝ TRÉNING ZADARMO, DRUHÝ NEPREŽIJEŠ'],
+ ['PAŤO BARBER','BUZZ CUT LEN ZA 5 SOL'],
+ ['UHORKÁČ FRESH','ČERSTVÉ UHORKY 24/7'],
+ ['TEAM HVIEZDOSLAVOV','NAJRÝCHLEJŠÍ V MESTE'],
+ ['HODL','NEPREDÁVAJ DNO, BEŽ ĎALEJ']];
+const ZONE=400;
 function drawWorld(){
+  const T=THEMES[S.zone%THEMES.length],AD=ADS[S.zone%ADS.length];
   // obloha
-  const g=ctx.createLinearGradient(0,0,0,HOR+40);g.addColorStop(0,'#090912');g.addColorStop(1,'#2a1454');
+  const g=ctx.createLinearGradient(0,0,0,HOR+40);g.addColorStop(0,T.sky[0]);g.addColorStop(1,T.sky[1]);
   ctx.fillStyle=g;ctx.fillRect(-10,-10,W+20,H+20);
   // reklamný billboard v pozadí
   ctx.fillStyle='#1c1c30';ctx.fillRect(96,170,8,50);ctx.fillRect(376,170,8,50);
   const on=Math.sin(S.t*5)>0;
-  ctx.shadowColor='#14f195';ctx.shadowBlur=on?22:10;
-  ctx.fillStyle='#120a26';ctx.strokeStyle=on?'#14f195':'#9945ff';ctx.lineWidth=3;
+  ctx.shadowColor=T.a;ctx.shadowBlur=on?22:10;
+  ctx.fillStyle=T.board;ctx.strokeStyle=on?T.a:T.b;ctx.lineWidth=3;
   ctx.beginPath();ctx.roundRect(40,62,400,112,10);ctx.fill();ctx.stroke();ctx.shadowBlur=0;
   for(let i=0;i<20;i++){ctx.fillStyle=(i+Math.floor(S.t*4))%2?'#ffd84d':'#6b5a1a';ctx.beginPath();ctx.arc(52+i*19.8,70,2.2,0,6.29);ctx.arc(52+i*19.8,166,2.2,0,6.29);ctx.fill()}
   ctx.textAlign='center';ctx.textBaseline='middle';
   ctx.fillStyle='#8f8cab';ctx.font='bold 9px system-ui,sans-serif';ctx.fillText('REKLAMA',240,84);
-  ctx.fillStyle='#f4f1ff';ctx.font='900 27px system-ui,sans-serif';ctx.fillText('JOINI ŠKOLU SKYRO',240,110,376);
-  ctx.fillStyle='#14f195';ctx.font='900 19px system-ui,sans-serif';ctx.fillText('A STAŇ SA PSKAROM UŽ TERAZ!!!',240,142,376);
-  ctx.fillStyle='#0d0d18';ctx.fillRect(-10,HOR+4,W+20,H);
+  ctx.fillStyle='#f4f1ff';ctx.font='900 27px system-ui,sans-serif';ctx.fillText(AD[0],240,110,376);
+  ctx.fillStyle=T.a;ctx.font='900 19px system-ui,sans-serif';ctx.fillText(AD[1],240,142,376);
+  ctx.fillStyle=T.ground;ctx.fillRect(-10,HOR+4,W+20,H);
   // cesta
   const RW=LW*1.5;
-  quad(P(-RW,0,ZFAR*3),P(RW,0,ZFAR*3),P(RW,0,-6),P(-RW,0,-6),'#171728');
+  quad(P(-RW,0,ZFAR*3),P(RW,0,ZFAR*3),P(RW,0,-6),P(-RW,0,-6),T.road);
   // priečne pásy (pocit rýchlosti)
   const off=S.dist%5;
   for(let i=0;i<26;i++){
     const z=i*5-off;if(z<-5)continue;
     const a=P(-RW,0,z),b=P(RW,0,z),c=P(RW,0,z+1.2),d=P(-RW,0,z+1.2);
-    quad(a,b,c,d,'rgba(153,69,255,.07)');
+    quad(a,b,c,d,'rgba('+T.stripe+',.08)');
   }
   // čiary medzi dráhami a okraje
   ctx.lineWidth=2;
-  for(const [x,col] of [[-RW,'#9945ff'],[RW,'#9945ff'],[-LW/2,'rgba(236,234,247,.18)'],[LW/2,'rgba(236,234,247,.18)']]){
+  for(const [x,col] of [[-RW,T.edge],[RW,T.edge],[-LW/2,'rgba(236,234,247,.18)'],[LW/2,'rgba(236,234,247,.18)']]){
     const a=P(x,0,ZFAR*3),b=P(x,0,-6);ctx.strokeStyle=col;ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();
   }
   // neónové stĺpy po stranách
   const o2=S.dist%12;
   for(let i=9;i>=0;i--){
     const z=i*12-o2;if(z<-4)continue;
-    const col=(Math.floor(S.dist/12)+i)%2?'#14f195':'#9945ff';
+    const col=(Math.floor(S.dist/12)+i)%2?T.a:T.b;
     for(const sx of [-1,1]){
       const r=board(sx*(RW+.9),0,z,.14,2.6,col);
       ctx.globalAlpha=.25;ctx.fillRect(r.x-r.w,r.y,r.w*3,r.h);ctx.globalAlpha=1;
@@ -386,6 +467,14 @@ function draw(){
   if(!done)drawKairo();
   for(const q of S.parts){ctx.globalAlpha=Math.max(q.life*2,0);ctx.fillStyle=q.col;ctx.fillRect(q.x-2.5,q.y-2.5,5,5)}
   ctx.globalAlpha=1;ctx.restore();
+  if(S.flash>0){ctx.fillStyle='rgba(255,255,255,'+(S.flash*1.4).toFixed(2)+')';ctx.fillRect(0,0,W,H)}
+  if(S.banner>0){
+    const T=THEMES[S.zone%THEMES.length];ctx.globalAlpha=Math.min(1,S.banner);
+    ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.fillStyle='#f4f1ff';ctx.font='bold 15px system-ui,sans-serif';ctx.fillText('ZÓNA '+(S.zone+1),W/2,292);
+    ctx.fillStyle=T.a;ctx.shadowColor=T.a;ctx.shadowBlur=18;ctx.font='900 38px system-ui,sans-serif';ctx.fillText(T.name,W/2,326,440);
+    ctx.shadowBlur=0;ctx.globalAlpha=1;
+  }
   if(paused){
     ctx.fillStyle='rgba(8,8,16,.6)';ctx.fillRect(0,0,W,H);
     ctx.fillStyle='#eceaf7';ctx.font='bold 30px system-ui,sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText('PAUZA',W/2,H/2);
@@ -400,7 +489,7 @@ function loop(ts){
 function start(){
   nick=$('nick').value.trim().slice(0,16);
   try{localStorage.setItem('kairo_name',nick)}catch(e){}
-  $('nick').blur();newGame();running=true;paused=false;overlay.hidden=true;
+  audioInit();$('nick').blur();newGame();running=true;paused=false;overlay.hidden=true;
 }
 
 // ---------- spoločný rebríček (Supabase) ----------
@@ -437,6 +526,7 @@ async function submitScore(sc,coins){
 }
 loadLB();
 $('playBtn').addEventListener('click',start);
+$('muteBtn').addEventListener('click',()=>{audioInit();setMute(!muted)});setMute(muted);
 
 const KEYMAP={ArrowLeft:'left',a:'left',ArrowRight:'right',d:'right',ArrowUp:'up',w:'up',' ':'up',ArrowDown:'down',s:'down'};
 addEventListener('keydown',e=>{
@@ -445,6 +535,7 @@ addEventListener('keydown',e=>{
   if(k.startsWith('Arrow')||k===' ')e.preventDefault();
   if(!running){if(k==='Enter'||k===' ')start();return}
   if(k==='p'){paused=!paused;return}
+  if(k==='m'){setMute(!muted);return}
   if(e.repeat)return;
   if(KEYMAP[k])act(KEYMAP[k]);
 });
