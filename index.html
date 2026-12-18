@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="sk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kairo Run</title>
+<meta name="claude:search" content="Kairo Run je nekonečná bežecká hra v prehliadači s tromi dráhami. Hráč ovláda chalana menom Kairo šípkami, klávesmi WASD alebo ťahaním prsta, mení dráhy, skáče a šmýka sa, zbiera mince SOL a vyhýba sa červenej rugpull sviečke, postavám Uhorkáč, Paťo a Fiki Sulik a prekážkam. Tmavá neónová dráha vo fialovo-zelených farbách. Endless runner, three-lane runner.">
+<style>
+:root{--bg:#0b0b14;--panel:#141424;--line:#26263d;--text:#eceaf7;--muted:#8f8cab;--purple:#9945ff;--green:#14f195;--red:#ff4d5e}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:10px}
+button{font:inherit;cursor:pointer}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.wrap{width:min(100%,calc((100vh - 110px)*2/3));min-width:260px}
+.hud{display:flex;gap:6px;align-items:center;justify-content:space-between;margin-bottom:6px;flex-wrap:wrap}
+.hud h1{font-size:17px;margin:0;letter-spacing:.5px;background:linear-gradient(90deg,var(--purple),var(--green));-webkit-background-clip:text;background-clip:text;color:transparent}
+.stats{display:flex;gap:5px;flex-wrap:wrap}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:3px 8px;font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.stat b{color:var(--green)}
+.stat .hearts{color:var(--red);letter-spacing:2px}
+</style>
+<div class="wrap">
+  <div class="hud">
+    <h1>KAIRO RUN</h1>
+    <div class="stats">
+      <div class="stat">SOL <b id="coins">0</b></div>
+      <div class="stat">Skóre <b id="score">0</b></div>
+      <div class="stat">Rekord <b id="best">0</b></div>
+      <div class="stat"><span class="hearts" id="lives">♥♥♥</span></div>
+    </div>
+  </div>
+
+<style>
+.stage{position:relative;width:100%;aspect-ratio:2/3;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#0e0e1a;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{display:block;width:100%;height:100%}
+.overlay{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;padding:16px;background:rgba(8,8,16,.8)}
+.overlay[hidden]{display:none}
+.overlay h2{margin:0;font-size:clamp(24px,7vw,38px)}
+.overlay p{margin:0;color:var(--muted);max-width:340px}
+.overlay .big{color:var(--text);font-size:17px}
+.play{margin-top:6px;border:0;border-radius:10px;padding:11px 30px;font-weight:700;font-size:16px;color:#0b0b14;background:linear-gradient(90deg,var(--purple),var(--green))}
+.play:hover{filter:brightness(1.1)}
+.keys{display:grid;grid-template-columns:auto auto;gap:3px 12px;font-size:13px;color:var(--muted);text-align:left}
+.keys b{color:var(--text);font-weight:600}
+.help{color:var(--muted);font-size:12.5px;margin:6px 2px 0;text-align:center}
+</style>
+  <div class="stage" id="stage">
+    <canvas id="c" width="480" height="720"></canvas>
+    <div class="overlay" id="overlay">
+      <h2 id="ovTitle">Kairo Run</h2>
+      <p class="big" id="ovScore" hidden></p>
+      <p id="ovText">Bež s Kairom, zbieraj mince SOL a vyhni sa všetkému, čo ti letí oproti.</p>
+      <div class="keys">
+        <b>← →</b><span>zmena dráhy</span>
+        <b>↑</b><span>skok (cez nízku prekážku FUD)</span>
+        <b>↓</b><span>šmyk (popod sviečku RUGPULL)</span>
+        <b>Uhorkáč, Paťo, Fiki Sulik</b><span>uhni do inej dráhy</span>
+      </div>
+      <button class="play" id="playBtn">Hrať</button>
+    </div>
+  </div>
+  <p class="help">Šípky alebo WASD · na mobile ťahaj prstom do strán, hore a dole · P = pauza</p>
+</div>
+
+<script>
+(function(){
+const W=480,H=720,HOR=215,GY=630,U=80,K=0.09,LW=1.4,ZFAR=95;
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+const $=id=>document.getElementById(id);
+const overlay=$('overlay');
+
+function fit(){const d=Math.min(window.devicePixelRatio||1,2);cv.width=W*d;cv.height=H*d;ctx.setTransform(d,0,0,d,0,0)}
+fit();addEventListener('resize',fit);
+
+let best=0;
+try{best=+localStorage.getItem('kairo_best')||0}catch(e){}
+const hot=window.claude&&window.claude.hot;
+if(hot&&hot.data&&hot.data.best>best)best=hot.data.best;
+if(hot&&hot.snapshot)hot.snapshot(()=>({best}));
+
+let S=null,running=false,paused=false,last=0;
+const rnd=(a,b)=>a+Math.random()*(b-a);
+
+// perspektíva: x,y vo svetových jednotkách, z = vzdialenosť pred hráčom
+function P(x,y,z){const s=1/Math.max(1+z*K,.05);return{x:W/2+x*U*s,y:HOR+(GY-HOR)*s-y*U*s,s}}
+
+function newGame(){
+  S={p:{lane:0,x:0,y:0,vy:0,slide:0},obs:[],coins:[],parts:[],
+     dist:0,coinsN:0,lives:3,inv:0,shake:0,speed:22,next:10,t:0};
+  hud();
+}
+function score(){return Math.floor(S.dist)+S.coinsN*10}
+function hud(){
+  $('coins').textContent=S.coinsN;$('score').textContent=score();$('best').textContent=Math.max(best,0);
+  const l=Math.max(S.lives,0);$('lives').textContent='♥'.repeat(l)+'♡'.repeat(3-l);
+}
+
+function spawnRow(){
+  const lanes=[-1,0,1].sort(()=>Math.random()-.5);
+  const hard=Math.min(.7,.2+S.dist/3500);
+  const n=Math.random()<hard?2:1;
+  const row={};
+  for(let i=0;i<n;i++){
+    const r=Math.random();let type;
+    if(r<.25)type='cuke';else if(r<.45)type='pato';else if(r<.70)type='low';else if(r<.90)type='high';
+    else type=S.dist>250?'bot':'cuke';
+    row[lanes[i]]=type;
+    S.obs.push({lane:lanes[i],z:type==='bot'?ZFAR+25:ZFAR,type,ph:rnd(0,6)});
+  }
+  // tretia dráha občas dostane preskočiteľnú prekážku – vždy sa dá prejsť
+  if(n===2&&Math.random()<.3){const t=Math.random()<.5?'low':'high';row[lanes[2]]=t;S.obs.push({lane:lanes[2],z:ZFAR,type:t,ph:0})}
+  // mince vedú cez bezpečnú dráhu
+  const ok=[-1,0,1].filter(l=>!row[l]||row[l]==='low'||row[l]==='high');
+  const cl=ok[Math.floor(Math.random()*ok.length)],t=row[cl];
+  for(let i=-2;i<=2;i++){
+    const y=t==='low'?.6+1.0*Math.cos(i/2*Math.PI/2):t==='high'?.35:.7;
+    S.coins.push({lane:cl,z:ZFAR+i*2.2,y,ph:i});
+  }
+  if(Math.random()<.5){const l2=Math.floor(rnd(-1,2));for(let i=0;i<4;i++)S.coins.push({lane:l2,z:ZFAR+8+i*2,y:.7,ph:i})}
+}
+function burst(x,y,col,n){for(let i=0;i<n;i++){const a=rnd(0,6.28),s=rnd(60,220);S.parts.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s-60,life:rnd(.3,.7),col})}}
+
+function hit(){
+  S.lives--;S.inv=1.5;S.shake=.3;burst(W/2+S.p.x*LW*U,GY-60,'#ff4d5e',24);hud();
+  if(S.lives<=0)gameOver();
+}
+function gameOver(){
+  running=false;const sc=score(),rec=sc>best;
+  if(rec){best=sc;try{localStorage.setItem('kairo_best',best)}catch(e){}}
+  hud();
+  $('ovTitle').textContent=rec?'Nový rekord!':'Rekt!';
+  $('ovScore').hidden=false;$('ovScore').textContent='Skóre '+sc+' · '+S.coinsN+' SOL · '+Math.floor(S.dist)+' m';
+  $('ovText').textContent='Kairo to nevzdáva. Skús to znova.';
+  $('playBtn').textContent='Hrať znova';overlay.hidden=false;
+}
+
+// ovládanie
+function act(a){
+  if(!running||paused)return;const p=S.p;
+  if(a==='left'&&p.lane>-1)p.lane--;
+  else if(a==='right'&&p.lane<1)p.lane++;
+  else if(a==='up'&&p.y===0){p.vy=7.6;p.slide=0}
+  else if(a==='down'){if(p.y>0)p.vy=-14;p.slide=.65}
+}
+
+function update(dt){
+  const p=S.p;S.t+=dt;
+  S.speed=Math.min(54,22+S.dist*.011);
+  const mv=S.speed*dt;S.dist+=mv;
+  p.x+=(p.lane-p.x)*Math.min(1,dt*14);
+  if(p.y>0||p.vy>0){p.vy-=22*dt;p.y+=p.vy*dt;if(p.y<=0){p.y=0;p.vy=0}}
+  if(p.slide>0&&p.y===0)p.slide-=dt;
+  if(S.inv>0)S.inv-=dt;if(S.shake>0)S.shake-=dt;
+
+  S.next-=mv;
+  if(S.next<=0){spawnRow();S.next=rnd(17,23)+S.speed*.18}
+
+  for(let i=S.obs.length-1;i>=0;i--){
+    const o=S.obs[i];o.z-=mv+(o.type==='bot'?14*dt:0);o.ph+=dt*6;
+    if(o.z<-7){S.obs.splice(i,1);continue}
+    if(S.inv<=0&&Math.abs(o.z)<.75&&Math.abs(o.lane-p.x)<.5){
+      const sliding=p.slide>0&&p.y===0;
+      const safe=(o.type==='low'&&p.y>.5)||(o.type==='high'&&sliding);
+      if(!safe){S.obs.splice(i,1);hit();if(!running)return}
+    }
+  }
+  for(let i=S.coins.length-1;i>=0;i--){
+    const c=S.coins[i];c.z-=mv;
+    if(c.z<-7){S.coins.splice(i,1);continue}
+    if(Math.abs(c.z)<1&&Math.abs(c.lane-p.x)<.55&&Math.abs(c.y-(p.y+.7))<1.05){
+      S.coins.splice(i,1);S.coinsN++;burst(W/2+p.x*LW*U,GY-c.y*U-20,'#14f195',8);
+    }
+  }
+  for(let i=S.parts.length-1;i>=0;i--){const q=S.parts[i];q.x+=q.vx*dt;q.y+=q.vy*dt;q.vy+=400*dt;q.life-=dt;if(q.life<=0)S.parts.splice(i,1)}
+  hud();
+}
+
+// ---------- kreslenie ----------
+function quad(a,b,c,d,col){ctx.fillStyle=col;ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.lineTo(c.x,c.y);ctx.lineTo(d.x,d.y);ctx.closePath();ctx.fill()}
+// obdĺžnik stojaci na zemi, čelom ku kamere
+function board(x,y0,z,w,h,col){const a=P(x-w/2,y0+h,z),b=P(x+w/2,y0,z);ctx.fillStyle=col;ctx.fillRect(a.x,a.y,b.x-a.x,b.y-a.y);return{x:a.x,y:a.y,w:b.x-a.x,h:b.y-a.y,s:a.s}}
+function label(txt,x,y,z,size,col){const q=P(x,y,z);if(q.s<.3)return;ctx.fillStyle=col;ctx.font='bold '+(size*q.s)+'px system-ui,sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(txt,q.x,q.y)}
+
+function drawWorld(){
+  // obloha
+  const g=ctx.createLinearGradient(0,0,0,HOR+40);g.addColorStop(0,'#090912');g.addColorStop(1,'#2a1454');
+  ctx.fillStyle=g;ctx.fillRect(-10,-10,W+20,H+20);
+  // reklamný billboard v pozadí
+  ctx.fillStyle='#1c1c30';ctx.fillRect(96,170,8,50);ctx.fillRect(376,170,8,50);
+  const on=Math.sin(S.t*5)>0;
+  ctx.shadowColor='#14f195';ctx.shadowBlur=on?22:10;
+  ctx.fillStyle='#120a26';ctx.strokeStyle=on?'#14f195':'#9945ff';ctx.lineWidth=3;
+  ctx.beginPath();ctx.roundRect(40,62,400,112,10);ctx.fill();ctx.stroke();ctx.shadowBlur=0;
+  for(let i=0;i<20;i++){ctx.fillStyle=(i+Math.floor(S.t*4))%2?'#ffd84d':'#6b5a1a';ctx.beginPath();ctx.arc(52+i*19.8,70,2.2,0,6.29);ctx.arc(52+i*19.8,166,2.2,0,6.29);ctx.fill()}
+  ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.fillStyle='#8f8cab';ctx.font='bold 9px system-ui,sans-serif';ctx.fillText('REKLAMA',240,84);
+  ctx.fillStyle='#f4f1ff';ctx.font='900 27px system-ui,sans-serif';ctx.fillText('JOINI ŠKOLU SKYRO',240,110,376);
+  ctx.fillStyle='#14f195';ctx.font='900 19px system-ui,sans-serif';ctx.fillText('A STAŇ SA PSKAROM UŽ TERAZ!!!',240,142,376);
+  ctx.fillStyle='#0d0d18';ctx.fillRect(-10,HOR+4,W+20,H);
+  // cesta
+  const RW=LW*1.5;
+  quad(P(-RW,0,ZFAR*3),P(RW,0,ZFAR*3),P(RW,0,-6),P(-RW,0,-6),'#171728');
+  // priečne pásy (pocit rýchlosti)
+  const off=S.dist%5;
+  for(let i=0;i<26;i++){
+    const z=i*5-off;if(z<-5)continue;
+    const a=P(-RW,0,z),b=P(RW,0,z),c=P(RW,0,z+1.2),d=P(-RW,0,z+1.2);
+    quad(a,b,c,d,'rgba(153,69,255,.07)');
+  }
+  // čiary medzi dráhami a okraje
+  ctx.lineWidth=2;
+  for(const [x,col] of [[-RW,'#9945ff'],[RW,'#9945ff'],[-LW/2,'rgba(236,234,247,.18)'],[LW/2,'rgba(236,234,247,.18)']]){
+    const a=P(x,0,ZFAR*3),b=P(x,0,-6);ctx.strokeStyle=col;ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();
+  }
+  // neónové stĺpy po stranách
+  const o2=S.dist%12;
+  for(let i=9;i>=0;i--){
+    const z=i*12-o2;if(z<-4)continue;
+    const col=(Math.floor(S.dist/12)+i)%2?'#14f195':'#9945ff';
+    for(const sx of [-1,1]){
+      const r=board(sx*(RW+.9),0,z,.14,2.6,col);
+      ctx.globalAlpha=.25;ctx.fillRect(r.x-r.w,r.y,r.w*3,r.h);ctx.globalAlpha=1;
+    }
+  }
+}
+
+function drawCoin(c){
+  const q=P(c.lane*LW,c.y,c.z),r=.3*U*q.s;if(r<1)return;
+  const sq=Math.abs(Math.cos(S.t*4+c.ph))*.6+.4;
+  ctx.save();ctx.translate(q.x,q.y);ctx.scale(sq,1);
+  const g=ctx.createLinearGradient(-r,-r,r,r);g.addColorStop(0,'#9945ff');g.addColorStop(1,'#14f195');
+  ctx.fillStyle=g;ctx.beginPath();ctx.arc(0,0,r,0,6.29);ctx.fill();
+  if(r>9){ctx.strokeStyle='rgba(255,255,255,.6)';ctx.lineWidth=r*.1;ctx.beginPath();ctx.arc(0,0,r*.78,0,6.29);ctx.stroke();
+    ctx.fillStyle='#0b0b14';ctx.font='bold '+r*.62+'px system-ui,sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText('SOL',0,r*.05)}
+  ctx.restore();
+}
+
+function drawObs(o){
+  const x=o.lane*LW,z=o.z;
+  const sh=P(x,0,z);ctx.fillStyle='rgba(0,0,0,.35)';ctx.beginPath();ctx.ellipse(sh.x,sh.y,.55*U*sh.s,.12*U*sh.s,0,0,6.29);ctx.fill();
+  if(false){
+  }else if(o.type==='low'){
+    board(x,0,z,1.25,.62,'#ff4d5e');
+    const r=board(x,.2,z,1.25,.22,'#f4f1ff');
+    label('FUD',x,.31,z,15,'#ff4d5e');
+    board(x-.55,0,z,.1,.2,'#2a2a40');board(x+.55,0,z,.1,.2,'#2a2a40');
+  }else if(o.type==='high'){ // rugpull sviečka visí zhora – treba sa prešmyknúť
+    board(x,2.0,z,.08,1.6,'#ff4d5e');
+    ctx.shadowColor='#ff4d5e';ctx.shadowBlur=14*sh.s;board(x,1.05,z,1.32,1.0,'#ff4d5e');ctx.shadowBlur=0;
+    board(x-.5,1.05,z,.14,1.0,'rgba(255,255,255,.18)');
+    board(x,1.05,z,1.32,.08,'#0b0b14');
+    label('RUGPULL',x,1.58,z,19,'#0b0b14');
+  }else if(o.type==='cuke'){ // Uhorkáč
+    const q=P(x,0,z),s=q.s*U,bob=Math.sin(o.ph)*.04*s;
+    ctx.save();ctx.translate(q.x,q.y+bob);
+    ctx.strokeStyle='#2f7d32';ctx.lineWidth=.1*s;ctx.lineCap='round';
+    ctx.beginPath();ctx.moveTo(-.36*s,-.95*s);ctx.lineTo(-.62*s,-1.25*s);ctx.moveTo(.36*s,-.95*s);ctx.lineTo(.62*s,-1.25*s);ctx.stroke(); // ruky
+    ctx.fillStyle='#2f7d32';ctx.beginPath();ctx.ellipse(-.18*s,-.05*s,.16*s,.08*s,0,0,6.29);ctx.ellipse(.18*s,-.05*s,.16*s,.08*s,0,0,6.29);ctx.fill(); // nohy
+    ctx.fillStyle='#3f9b3f';ctx.beginPath();ctx.ellipse(0,-.98*s,.42*s,.95*s,0,0,6.29);ctx.fill(); // telo
+    ctx.fillStyle='#57b857';ctx.beginPath();ctx.ellipse(-.14*s,-1.0*s,.12*s,.8*s,0,0,6.29);ctx.fill();
+    ctx.fillStyle='#2f7d32';for(const [bx,by] of [[.2,-.35],[-.25,-.5],[.26,-.75],[-.05,-.25],[.18,-1.65],[-.22,-1.7],[.3,-1.15]]){ctx.beginPath();ctx.arc(bx*s,by*s,.035*s,0,6.29);ctx.fill()}
+    ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(-.15*s,-1.35*s,.1*s,0,6.29);ctx.arc(.15*s,-1.35*s,.1*s,0,6.29);ctx.fill();
+    ctx.fillStyle='#10240f';ctx.beginPath();ctx.arc(-.14*s,-1.33*s,.045*s,0,6.29);ctx.arc(.14*s,-1.33*s,.045*s,0,6.29);ctx.fill();
+    ctx.strokeStyle='#10240f';ctx.lineWidth=Math.max(1,.045*s);ctx.beginPath();
+    ctx.moveTo(-.28*s,-1.52*s);ctx.lineTo(-.06*s,-1.43*s);ctx.moveTo(.28*s,-1.52*s);ctx.lineTo(.06*s,-1.43*s); // obočie
+    ctx.moveTo(-.14*s,-1.08*s);ctx.quadraticCurveTo(0,-1.18*s,.14*s,-1.08*s);ctx.stroke(); // ústa
+    ctx.restore();
+    label('UHORKÁČ',x,2.2,z,13,'#57d857');
+  }else if(o.type==='pato'){ // Paťo – buzz cut
+    const q=P(x,0,z),s=q.s*U,st=Math.sin(o.ph)*.06*s;
+    ctx.save();ctx.translate(q.x,q.y);
+    ctx.fillStyle='#1d1d2b';ctx.beginPath();ctx.roundRect(-.27*s,-.72*s-Math.max(st,0),.22*s,.7*s,.06*s);ctx.roundRect(.05*s,-.72*s-Math.max(-st,0),.22*s,.7*s,.06*s);ctx.fill(); // tepláky
+    ctx.fillStyle='#f4f1ff';ctx.beginPath();ctx.roundRect(-.3*s,-.1*s-Math.max(st,0),.27*s,.12*s,.05*s);ctx.roundRect(.03*s,-.1*s-Math.max(-st,0),.27*s,.12*s,.05*s);ctx.fill();
+    ctx.fillStyle='#e0b48e';ctx.beginPath();ctx.roundRect(-.6*s,-1.38*s,.17*s,.62*s,.08*s);ctx.roundRect(.43*s,-1.38*s,.17*s,.62*s,.08*s);ctx.fill(); // ruky
+    ctx.fillStyle='#e9e9f2';ctx.beginPath();ctx.roundRect(-.44*s,-1.42*s,.88*s,.78*s,.14*s);ctx.fill(); // tričko
+    ctx.fillStyle='#ff4d5e';ctx.fillRect(-.44*s,-1.12*s,.88*s,.1*s);
+    ctx.fillStyle='#e0b48e';ctx.fillRect(-.1*s,-1.52*s,.2*s,.14*s);
+    ctx.beginPath();ctx.arc(-.3*s,-1.74*s,.07*s,0,6.29);ctx.arc(.3*s,-1.74*s,.07*s,0,6.29);ctx.fill();
+    ctx.beginPath();ctx.arc(0,-1.76*s,.3*s,0,6.29);ctx.fill(); // hlava
+    ctx.fillStyle='rgba(40,30,24,.6)';ctx.beginPath();ctx.arc(0,-1.76*s,.305*s,Math.PI*1.08,Math.PI*1.92);ctx.quadraticCurveTo(0,-2.02*s,-.295*s,-1.835*s);ctx.closePath();ctx.fill(); // buzz cut
+    ctx.fillStyle='#1a1208';ctx.beginPath();ctx.arc(-.11*s,-1.75*s,.04*s,0,6.29);ctx.arc(.11*s,-1.75*s,.04*s,0,6.29);ctx.fill();
+    ctx.strokeStyle='#1a1208';ctx.lineWidth=Math.max(1,.04*s);ctx.beginPath();
+    ctx.moveTo(-.2*s,-1.87*s);ctx.lineTo(-.05*s,-1.81*s);ctx.moveTo(.2*s,-1.87*s);ctx.lineTo(.05*s,-1.81*s);
+    ctx.moveTo(-.09*s,-1.6*s);ctx.lineTo(.09*s,-1.6*s);ctx.stroke();
+    ctx.restore();
+    label('PAŤO',x,2.32,z,13,'#f4f1ff');
+  }else{ // Fiki Sulik – svalovec, beží oproti rýchlejšie než ostatní
+    const q=P(x,0,z),s=q.s*U,st=Math.sin(o.ph*1.6)*.1*s;
+    ctx.save();ctx.translate(q.x,q.y);
+    ctx.fillStyle='#22222f';ctx.beginPath();ctx.roundRect(-.3*s,-.74*s-Math.max(st,0),.26*s,.72*s,.07*s);ctx.roundRect(.04*s,-.74*s-Math.max(-st,0),.26*s,.72*s,.07*s);ctx.fill(); // šortky/nohy
+    ctx.fillStyle='#ff4d5e';ctx.beginPath();ctx.roundRect(-.33*s,-.1*s-Math.max(st,0),.3*s,.12*s,.05*s);ctx.roundRect(.03*s,-.1*s-Math.max(-st,0),.3*s,.12*s,.05*s);ctx.fill();
+    ctx.fillStyle='#d9a577'; // ramená a bicepsy
+    ctx.beginPath();ctx.ellipse(-.68*s,-1.32*s,.2*s,.26*s,.2,0,6.29);ctx.ellipse(.68*s,-1.32*s,.2*s,.26*s,-.2,0,6.29);ctx.fill();
+    ctx.beginPath();ctx.ellipse(-.74*s,-.95*s,.13*s,.26*s,0,0,6.29);ctx.ellipse(.74*s,-.95*s,.13*s,.26*s,0,0,6.29);ctx.fill();
+    ctx.beginPath();ctx.moveTo(-.6*s,-1.5*s);ctx.lineTo(.6*s,-1.5*s);ctx.lineTo(.36*s,-.68*s);ctx.lineTo(-.36*s,-.68*s);ctx.closePath();ctx.fill(); // trup do V
+    ctx.fillStyle='#14141f';ctx.beginPath();ctx.moveTo(-.34*s,-1.5*s);ctx.lineTo(-.2*s,-1.5*s);ctx.quadraticCurveTo(0,-1.2*s,.2*s,-1.5*s);ctx.lineTo(.34*s,-1.5*s);ctx.lineTo(.37*s,-.66*s);ctx.lineTo(-.37*s,-.66*s);ctx.closePath();ctx.fill(); // tielko
+    ctx.fillStyle='#d9a577';ctx.fillRect(-.13*s,-1.62*s,.26*s,.16*s); // krk
+    ctx.beginPath();ctx.roundRect(-.27*s,-2.12*s,.54*s,.56*s,.16*s);ctx.fill(); // hlava s hranatou sánkou
+    ctx.fillStyle='rgba(50,36,26,.45)';ctx.beginPath();ctx.roundRect(-.27*s,-1.8*s,.54*s,.24*s,[0,0,.16*s,.16*s]);ctx.fill(); // strnisko
+    ctx.fillStyle='#2e2219';ctx.beginPath();ctx.roundRect(-.28*s,-2.16*s,.56*s,.17*s,[.14*s,.14*s,0,0]);ctx.fill(); // vlasy
+    ctx.fillStyle='#1a1208';ctx.beginPath();ctx.arc(-.11*s,-1.88*s,.035*s,0,6.29);ctx.arc(.11*s,-1.88*s,.035*s,0,6.29);ctx.fill();
+    ctx.strokeStyle='#1a1208';ctx.lineWidth=Math.max(1,.045*s);ctx.beginPath();
+    ctx.moveTo(-.2*s,-1.96*s);ctx.lineTo(-.04*s,-1.93*s);ctx.moveTo(.2*s,-1.96*s);ctx.lineTo(.04*s,-1.93*s);
+    ctx.moveTo(-.08*s,-1.7*s);ctx.lineTo(.08*s,-1.7*s);ctx.stroke();
+    ctx.restore();
+    label('FIKI SULIK',x,2.45,z,13,'#ffb020');
+  }
+}
+
+// Kairo – mladý chalan s krátkymi vlasmi, pohľad zozadu
+function drawKairo(){
+  const p=S.p,cx=W/2+p.x*LW*U,fy=GY-p.y*U;
+  const sliding=p.slide>0&&p.y===0,air=p.y>0;
+  // tieň
+  const ss=1-Math.min(p.y,1.5)*.35;
+  ctx.fillStyle='rgba(0,0,0,.4)';ctx.beginPath();ctx.ellipse(cx,GY+3,34*ss,9*ss,0,0,6.29);ctx.fill();
+  if(S.inv>0&&Math.sin(S.t*30)>0)return;
+  ctx.save();ctx.translate(cx,fy);
+  ctx.rotate((p.lane-p.x)*.18);
+  if(sliding){ctx.scale(1.2,.55)}
+  const ph=running?S.dist*.85:0,sw=air?.4:Math.sin(ph),sw2=air?-.4:-sw;
+  // nohy (rifle) a tenisky
+  for(const [side,k] of [[-1,sw],[1,sw2]]){
+    const lift=Math.max(0,k)*14,lx=side*11;
+    ctx.fillStyle='#2b3a67';ctx.beginPath();ctx.roundRect(lx-8,-48,16,44-lift,5);ctx.fill();
+    ctx.fillStyle='#f4f1ff';ctx.beginPath();ctx.roundRect(lx-10,-10-lift,20,11,5);ctx.fill();
+    ctx.fillStyle='#14f195';ctx.fillRect(lx-10,-3-lift,20,3);
+  }
+  // ruky
+  for(const [side,k] of [[-1,sw2],[1,sw]]){
+    ctx.save();ctx.translate(side*27,-92);ctx.rotate(side*.12+k*.25*side);
+    ctx.fillStyle='#7a35e0';ctx.beginPath();ctx.roundRect(-7,0,14,40,7);ctx.fill();
+    ctx.fillStyle='#f0c9a4';ctx.beginPath();ctx.arc(0,42,6.5,0,6.29);ctx.fill();
+    ctx.restore();
+  }
+  // mikina
+  ctx.fillStyle='#9945ff';ctx.beginPath();ctx.roundRect(-25,-100,50,58,12);ctx.fill();
+  ctx.fillStyle='#7a35e0';ctx.beginPath();ctx.roundRect(-17,-104,34,16,8);ctx.fill(); // zložená kapucňa
+  ctx.fillStyle='#14f195';ctx.textAlign='center';ctx.textBaseline='middle';ctx.font='bold 9px system-ui,sans-serif';ctx.fillText('TEAM',0,-74);ctx.font='bold 7px system-ui,sans-serif';ctx.fillText('HVIEZDOSLAVOV',0,-64,45);
+  // krk, uši, hlava
+  ctx.fillStyle='#f0c9a4';ctx.fillRect(-7,-112,14,12);
+  ctx.beginPath();ctx.arc(-18,-124,4.5,0,6.29);ctx.arc(18,-124,4.5,0,6.29);ctx.fill();
+  ctx.beginPath();ctx.arc(0,-126,18,0,6.29);ctx.fill();
+  // krátke vlasy: tmavý vrch, vystrihané boky a zátylok
+  ctx.fillStyle='#5a4636';ctx.beginPath();ctx.arc(0,-126,18.4,Math.PI*.88,Math.PI*.12);ctx.closePath();ctx.fill();
+  ctx.fillStyle='#2e2219';ctx.beginPath();ctx.arc(0,-127,18.6,Math.PI*1.03,Math.PI*1.97);ctx.quadraticCurveTo(0,-122,-18.5,-128.5);ctx.closePath();ctx.fill();
+  ctx.restore();
+}
+
+function draw(){
+  ctx.save();
+  if(S.shake>0)ctx.translate(rnd(-5,5),rnd(-5,5));
+  drawWorld();
+  const all=[];
+  for(const o of S.obs)all.push({z:o.z,o});
+  for(const c of S.coins)all.push({z:c.z,c});
+  all.sort((a,b)=>b.z-a.z);
+  let done=false;
+  for(const it of all){
+    if(!done&&it.z<0){drawKairo();done=true}
+    if(it.o)drawObs(it.o);else drawCoin(it.c);
+  }
+  if(!done)drawKairo();
+  for(const q of S.parts){ctx.globalAlpha=Math.max(q.life*2,0);ctx.fillStyle=q.col;ctx.fillRect(q.x-2.5,q.y-2.5,5,5)}
+  ctx.globalAlpha=1;ctx.restore();
+  if(paused){
+    ctx.fillStyle='rgba(8,8,16,.6)';ctx.fillRect(0,0,W,H);
+    ctx.fillStyle='#eceaf7';ctx.font='bold 30px system-ui,sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText('PAUZA',W/2,H/2);
+  }
+}
+
+function loop(ts){
+  const dt=Math.min((ts-last)/1000||0,.05);last=ts;
+  if(running&&!paused)update(dt);
+  draw();requestAnimationFrame(loop);
+}
+function start(){newGame();running=true;paused=false;overlay.hidden=true}
+$('playBtn').addEventListener('click',start);
+
+const KEYMAP={ArrowLeft:'left',a:'left',ArrowRight:'right',d:'right',ArrowUp:'up',w:'up',' ':'up',ArrowDown:'down',s:'down'};
+addEventListener('keydown',e=>{
+  const k=e.key.length===1?e.key.toLowerCase():e.key;
+  if(k.startsWith('Arrow')||k===' ')e.preventDefault();
+  if(!running){if(k==='Enter'||k===' ')start();return}
+  if(k==='p'){paused=!paused;return}
+  if(e.repeat)return;
+  if(KEYMAP[k])act(KEYMAP[k]);
+});
+addEventListener('blur',()=>{if(running)paused=true});
+
+// ťahanie prstom / myšou
+let sw=null;
+cv.addEventListener('pointerdown',e=>{if(paused){paused=false;return}sw={x:e.clientX,y:e.clientY};try{cv.setPointerCapture(e.pointerId)}catch(_){}});
+cv.addEventListener('pointermove',e=>{
+  if(!sw)return;const dx=e.clientX-sw.x,dy=e.clientY-sw.y;
+  if(Math.max(Math.abs(dx),Math.abs(dy))<24)return;
+  act(Math.abs(dx)>Math.abs(dy)?(dx>0?'right':'left'):(dy>0?'down':'up'));sw=null;
+});
+const end=()=>{sw=null};cv.addEventListener('pointerup',end);cv.addEventListener('pointercancel',end);
+
+newGame();
+requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
